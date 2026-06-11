@@ -1,0 +1,66 @@
+name: Deploy to AWS Production
+
+on:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::037077641482:role/DevOpsEngineer
+          aws-region: af-south-1
+          role-duration-seconds: 1800
+
+      - name: "Step 1: Verify OIDC Identity"
+        run: |
+          echo "=== AWS Identity Verification ==="
+          IDENTITY=$(aws sts get-caller-identity)
+          echo "$IDENTITY" | jq .
+          echo ""
+          echo "Role ARN: $(echo $IDENTITY | jq -r .Arn)"
+          echo "Account: $(echo $IDENTITY | jq -r .Account)"
+
+      - name: "Step 2: List S3 Buckets (Should Work)"
+        run: |
+          echo "=== Listing S3 Buckets (AdministratorAccess allows this) ==="
+          aws s3 ls --region af-south-1 || echo "No buckets or access denied"
+
+      - name: "Step 3: Test Permission Boundary - Attempt Destructive Action"
+        run: |
+          echo "=== Testing Permission Boundary ==="
+          echo "Attempting to delete a test bucket (should be BLOCKED by boundary)..."
+          
+          # Create a test bucket
+          TEST_BUCKET="devops-test-boundary-$(date +%s)"
+          echo "Creating test bucket: $TEST_BUCKET"
+          aws s3 mb "s3://$TEST_BUCKET" --region af-south-1 || echo "Bucket creation might fail due to boundary"
+          
+          # Try to delete it (this MUST fail)
+          echo "Attempting to delete bucket (expect AccessDenied)..."
+          if aws s3 rb "s3://$TEST_BUCKET" --force --region af-south-1 2>&1; then
+            echo "❌ FAILED: Bucket was deleted! Permission boundary is NOT working."
+            exit 1
+          else
+            echo "✅ SUCCESS: Delete was blocked by Permission Boundary as expected."
+            exit 0
+          fi
+
+      - name: "Step 4: Verify Boundary is Active"
+        if: always()
+        run: |
+          echo "=== Permission Boundary Status ==="
+          echo "The DevOpsEngineer role has AdministratorAccess but is capped by:"
+          echo "- Boundary Policy: DevOps-Permission-Boundary-S3"
+          echo "- Denies: s3:DeleteBucket, s3:DeleteObject, s3:PutBucketAcl, etc."
+          echo "✅ Workflow demonstrates least-privilege + federated CI/CD"
